@@ -503,7 +503,7 @@ export class AnalyticsEngineAPI {
         `;
 
         type SelectionSet = {
-            date: string;
+            timestamp: string;
             count: number;
             isVisitor: number;
             isBounce: number;
@@ -523,7 +523,7 @@ export class AnalyticsEngineAPI {
             return responseData.data.reduce((acc, row) => {
                 // key is the comma joined string of siteId + all columns
                 const key = [
-                    row.date,
+                    row.timestamp,
                     row.siteId,
                     ...columns.map((c) => String(row[c]).trim()),
                 ];

@@ -29,6 +29,8 @@ export const ColumnMappings = {
     utmCampaign: "blob13",
     utmTerm: "blob14",
     utmContent: "blob15",
+    // name of the network the visitor connected from
+    network: "blob16",
 
     /**
      * doubles

@@ -4,6 +4,7 @@ export type CollectRequestParams = {
     r: string; // referrer
     sid: string; // siteId
     ht?: string; // hit type
+    wd?: string; // "1" when the browser is driven by automation
     [key: string]: string | undefined; // Allow additional string properties
 } & UtmParams;
 

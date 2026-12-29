@@ -11,6 +11,9 @@ import {
     tableToIPC,
 } from "apache-arrow";
 import dayjs from "dayjs";
+import utc from "dayjs/plugin/utc";
+
+dayjs.extend(utc);
 
 type RecordValue = string | number | null | undefined;
 type Record = { [key: string]: RecordValue };
@@ -72,7 +75,9 @@ function buildUtf8Data(values: (string | null | undefined)[]): Data<Utf8> {
     });
 }
 
-function buildFloat64Data(values: (number | null | undefined)[]): Data<Float64> {
+function buildFloat64Data(
+    values: (number | null | undefined)[],
+): Data<Float64> {
     const buf = new Float64Array(values.length);
     for (let i = 0; i < values.length; i++) {
         buf[i] = values[i] ?? 0;
@@ -119,27 +124,60 @@ export function recordsToTable(records: Record[]): Table {
     return new Table(new RecordBatch(children));
 }
 
-export async function extractAsArrow(
+// Analytics Engine drops data after 90 days.
+const RETENTION_DAYS = 89;
+// Keeps one run within the Workers subrequest and CPU limits.
+const MAX_DAYS_PER_RUN = 10;
+
+const filenameFor = (day: string) => `analytics-${day}.arrow`;
+
+/** Archive every retained day that is not in the bucket yet, oldest first. */
+export async function archiveMissingDays(
     { accountId, bearerToken }: { accountId: string; bearerToken: string },
     bucket: R2Bucket,
+    now: Date = new Date(),
 ) {
     const api = new AnalyticsEngineAPI(accountId, bearerToken);
+    const today = dayjs.utc(now).startOf("day");
+    const days = Array.from({ length: RETENTION_DAYS }, (_, i) =>
+        today.subtract(RETENTION_DAYS - i, "day").format("YYYY-MM-DD"),
+    );
 
-    // Get yesterday's date range
-    const yesterday = dayjs().subtract(1, "day");
-    const startDateTime = yesterday.startOf("day").toDate();
-    const endDateTime = yesterday.endOf("day").toDate();
+    const { objects } = await bucket.list({
+        prefix: "analytics-",
+        startAfter: filenameFor(
+            today.subtract(RETENTION_DAYS + 1, "day").format("YYYY-MM-DD"),
+        ),
+    });
+    const archived = new Set(objects.map(({ key }) => key));
+    const missing = days.filter((day) => !archived.has(filenameFor(day)));
+
+    const saved: { filename: string; recordCount: number }[] = [];
+    for (const day of missing.slice(0, MAX_DAYS_PER_RUN)) {
+        saved.push(await archiveDay(api, bucket, day));
+    }
+    console.log(
+        `Archived ${saved.length} days, ${missing.length - saved.length} left`,
+    );
+    return saved;
+}
+
+async function archiveDay(
+    api: AnalyticsEngineAPI,
+    bucket: R2Bucket,
+    day: string,
+) {
+    const start = dayjs.utc(day);
 
     // Get all columns we want to extract
     const columns = Object.keys(ColumnMappings).filter(
         (key) => key !== "siteId" && key !== "newVisitor" && key !== "bounce",
     ) as (keyof typeof ColumnMappings)[];
 
-    // Fetch data for yesterday
     const data = await api.getAllCountsByAllColumnsForAllSites(
         columns,
-        startDateTime,
-        endDateTime,
+        start.toDate(),
+        start.add(1, "day").toDate(),
     );
 
     // Convert Map to array of records for Arrow table creation
@@ -153,117 +191,19 @@ export async function extractAsArrow(
             visitors: counts.visitors,
             bounces: counts.bounces,
         };
-
-        // Add column values
         columns.forEach((column, index) => {
             record[column] = columnValues[index];
         });
-
         records.push(record);
     });
 
     // Build Arrow table without invoking codegen-based builders.
-    const table = recordsToTable(records);
-
-    // Convert to Arrow IPC buffer
-    const arrowBuffer = new Uint8Array(tableToIPC(table, "file"));
-
-    // Generate filename with yesterday's date
-    const filename = `analytics-${yesterday.format("YYYY-MM-DD")}.arrow`;
-
-    // Save to R2
+    const arrowBuffer = new Uint8Array(
+        tableToIPC(recordsToTable(records), "file"),
+    );
+    const filename = filenameFor(day);
     await bucket.put(filename, arrowBuffer);
-
     console.log(`Saved ${records.length} records to ${filename}`);
 
     return { filename, recordCount: records.length };
-}
-
-// IIFE for testing
-if (import.meta.url === `file://${process.argv[1]}`) {
-    (async () => {
-        // Mock R2 bucket for local testing
-        const mockBucket = {
-            put: async (filename: string, data: Uint8Array) => {
-                console.log(
-                    `Mock: Would save ${data.length} bytes to ${filename}`,
-                );
-                return {
-                    key: filename,
-                    version: "mock",
-                    size: data.length,
-                    etag: "mock",
-                    httpEtag: "mock",
-                    uploaded: new Date(),
-                    checksums: { md5: "mock", sha1: "mock", sha256: "mock" },
-                    storageClass: "STANDARD",
-                    writeHttpMetadata: {},
-                };
-            },
-            head: async () => null,
-            get: async () => null,
-            delete: async () => {},
-            createMultipartUpload: async () => ({
-                uploadId: "mock",
-                key: "mock",
-                uploadPart: async () => ({ partNumber: 1, etag: "mock" }),
-                abort: async () => {},
-                complete: async () => ({
-                    key: "mock",
-                    version: "mock",
-                    size: 0,
-                    etag: "mock",
-                    httpEtag: "mock",
-                    uploaded: new Date(),
-                    checksums: { md5: "mock", sha1: "mock", sha256: "mock" },
-                    storageClass: "STANDARD",
-                    writeHttpMetadata: {},
-                }),
-            }),
-            resumeMultipartUpload: async () => ({
-                uploadId: "mock",
-                key: "mock",
-                uploadPart: async () => ({ partNumber: 1, etag: "mock" }),
-                abort: async () => {},
-                complete: async () => ({
-                    key: "mock",
-                    version: "mock",
-                    size: 0,
-                    etag: "mock",
-                    httpEtag: "mock",
-                    uploaded: new Date(),
-                    checksums: { md5: "mock", sha1: "mock", sha256: "mock" },
-                    storageClass: "STANDARD",
-                    writeHttpMetadata: {},
-                }),
-            }),
-            list: async () => ({
-                objects: [],
-                delimitedPrefixes: [],
-                truncated: false,
-            }),
-        } as unknown as R2Bucket;
-
-        // Get credentials from environment variables
-        const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
-        const bearerToken = process.env.CLOUDFLARE_API_TOKEN;
-
-        if (!accountId || !bearerToken) {
-            console.error(
-                "Error: Please set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN environment variables",
-            );
-            process.exit(1);
-        }
-
-        try {
-            const result = await extractAsArrow(
-                { accountId, bearerToken },
-                mockBucket,
-            );
-            console.log("Success:", result);
-        } catch (error) {
-            console.error("Error:", error);
-            process.exit(1);
-        }
-    })();
 }

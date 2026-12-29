@@ -134,6 +134,7 @@ describe("collectRequestHandler", () => {
                 "summer_sale", // utm_campaign
                 "running_shoes", // utm_term
                 "ad1", // utm_content
+                "", // network
             ],
             doubles: [
                 1, // new visitor

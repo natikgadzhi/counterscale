@@ -1,6 +1,7 @@
 import type { AnalyticsEngineDataset } from "@cloudflare/workers-types";
 import { IDevice, UAParser } from "ua-parser-js";
 import { maskBrowserVersion } from "~/lib/utils";
+import { BOT_SITE_SUFFIX, isBotVisit } from "./bots";
 
 // Cookieless visitor/session tracking
 // Uses the approach described here: https://notes.normally.com/cookieless-unique-visitor-counts/
@@ -133,7 +134,7 @@ function getDeviceTypeFromDevice(device: IDevice): string {
 export function collectRequestHandler(
     request: Request,
     env: Env,
-    extra: Record<string, string> = {}, // extra request properties (i.e. Cloudflare properties)
+    extra: Record<string, unknown> = {}, // extra request properties (i.e. Cloudflare properties)
 ) {
     const params = extractParamsFromQueryString(request.url);
 
@@ -179,8 +180,16 @@ export function collectRequestHandler(
         parsedUserAgent.getBrowser().version,
     );
 
+    // Bots are kept under their own site id, so they stay out of the real numbers
+    // but a wrong call can still be seen.
+    const isBot = isBotVisit({
+        userAgent,
+        asn: typeof extra.asn === "number" ? extra.asn : undefined,
+        webdriver: params.wd === "1",
+    });
+
     const data: DataPoint = {
-        siteId,
+        siteId: isBot ? `${siteId}${BOT_SITE_SUFFIX}` : siteId,
         host: params.h,
         path: params.p,
         referrer: params.r,
@@ -206,6 +215,9 @@ export function collectRequestHandler(
     const country = extra?.country;
     if (typeof country === "string") {
         data.country = country;
+    }
+    if (typeof extra.asOrganization === "string") {
+        data.network = extra.asOrganization;
     }
 
     writeDataPoint(env.WEB_COUNTER_AE, data);
@@ -258,6 +270,7 @@ interface DataPoint {
     utmCampaign?: string;
     utmTerm?: string;
     utmContent?: string;
+    network?: string;
 
     // doubles
     newVisitor: number;
@@ -290,6 +303,7 @@ export function writeDataPoint(
             data.utmCampaign || "", // blob13
             data.utmTerm || "", // blob14
             data.utmContent || "", // blob15
+            data.network || "", // blob16
         ],
         doubles: [data.newVisitor || 0, data.newSession || 0, data.bounce],
     };

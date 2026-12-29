@@ -118,5 +118,9 @@ export async function trackPageview(
         hitType,
     );
 
+    if (navigator.webdriver) {
+        requestParams.wd = "1";
+    }
+
     makeRequest(client.reporterUrl, requestParams);
 }
