@@ -52,7 +52,7 @@
         "recharts": "2.13",
         "tailwind-merge": "^2.3.0",
         "tailwindcss-animate": "^1.0.7",
-        "ua-parser-js": "^1.0.38"
+        "ua-parser-js": "^1.0.42"
     },
     "devDependencies": {
         "@cloudflare/workers-types": "^4.20250803.0",
